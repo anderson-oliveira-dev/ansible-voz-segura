@@ -1,0 +1,95 @@
+---
+- name: Provisionar VPS do zero
+  hosts: vps
+  become: yes
+  vars:
+    app_dir: /opt/laravel-app
+    repo_url: "git@github.com:anderson-oliveira-dev/voz-segura.git"
+    repo_version: main
+    env_file: "files/.env.prod"
+    compose_file_src: "files/docker-compose.prod.yml"
+    compose_file_name: "docker-compose.prod.yml"
+    php_service: app
+
+  tasks:
+    - name: Atualizar cache do apt
+      ansible.builtin.apt:
+        update_cache: yes
+        cache_valid_time: 3600
+
+    - name: Instalar dependências básicas
+      ansible.builtin.apt:
+        name: [apt-transport-https, ca-certificates, curl, software-properties-common, python3-pip, git]
+        state: present
+
+    - name: Adicionar chave GPG do Docker
+      ansible.builtin.apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+
+    - name: Adicionar repositório do Docker
+      ansible.builtin.apt_repository:
+        repo: "deb https://download.docker.com/linux/ubuntu {{ ansible_facts.distribution_release }} stable"
+        state: present
+
+    - name: Instalar Docker CE e Docker Compose plugin
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-compose-plugin]
+        state: latest
+        update_cache: yes
+
+    - name: Garantir que o serviço Docker esteja rodando
+      ansible.builtin.systemd:
+        name: docker
+        state: started
+        enabled: yes
+
+    - name: Clonar repositório
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_version }}"
+        key_file: /root/.ssh/id_ed25519
+        accept_hostkey: true
+        force: true
+
+    - name: Copiar .env de produção
+      ansible.builtin.copy:
+        src: "{{ env_file }}"
+        dest: "{{ app_dir }}/.env"
+        mode: '0644'
+      notify: Reiniciar containers
+
+    - name: Copiar docker-compose de produção
+      ansible.builtin.copy:
+        src: "{{ compose_file_src }}"
+        dest: "{{ app_dir }}/{{ compose_file_name }}"
+        mode: '0644'
+      notify: Reiniciar containers
+
+    - name: Copiar Dockerfile de produção
+      ansible.builtin.copy:
+        src: "files/Dockerfile.prod"
+        dest: "{{ app_dir }}/docker/php/Dockerfile.prod"
+        mode: '0644'
+      notify: Reiniciar containers
+
+    - name: Subir serviços (com build da imagem)
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        state: present
+        build: always
+        remove_orphans: yes
+        wait: yes
+        wait_timeout: 120
+
+  handlers:
+    - name: Reiniciar containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        state: restarted
+        recreate: always

@@ -1,0 +1,2 @@
+[vps]
+vps ansible_host=SEU_IP_AQUI ansible_user=root

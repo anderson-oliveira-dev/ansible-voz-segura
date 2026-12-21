@@ -1,0 +1,82 @@
+---
+- name: Deploy da aplicação (update)
+  hosts: vps
+  become: yes
+  vars:
+    app_dir: /opt/laravel-app
+    repo_url: "git@github.com:anderson-oliveira-dev/voz-segura.git"
+    repo_version: main
+    compose_file_name: "docker-compose.prod.yml"
+    php_service: app
+
+  tasks:
+    - name: Atualizar código (git pull)
+      ansible.builtin.git:
+        repo: "{{ repo_url }}"
+        dest: "{{ app_dir }}"
+        version: "{{ repo_version }}"
+        key_file: /root/.ssh/id_ed25519
+        accept_hostkey: true
+        force: true
+      register: git_pull
+      notify: Reiniciar containers
+
+    - name: Instalar dependências PHP (composer)
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: composer install --no-dev --optimize-autoloader --no-interaction --no-progress
+
+    - name: Instalar dependências Node (npm)
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: npm install --no-audit --no-fund
+
+    - name: Buildar assets (Vite)
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: npm run build
+
+    - name: Rodar migrations
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: php artisan migrate --force
+
+    - name: Limpar cache antes de recachear
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: php artisan optimize:clear
+
+    - name: Recachear config, rotas e views
+      community.docker.docker_compose_v2_exec:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        service: "{{ php_service }}"
+        command: "{{ item }}"
+      loop:
+        - php artisan config:cache
+        - php artisan route:cache
+        - php artisan view:cache
+
+  handlers:
+    - name: Reiniciar containers
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        project_name: voz-segura
+        files: ["{{ compose_file_name }}"]
+        state: restarted
